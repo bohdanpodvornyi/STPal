@@ -1,0 +1,9 @@
+{
+  "interpreter": "./vendor/pyodide/pyodide.js",
+  "packages": ["numpy"],
+  "files": {
+    "./packer.py?v=19": "packer.py",
+    "./groups.py?v=19": "groups.py",
+    "./group_search.py?v=19": "group_search.py"
+  }
+}

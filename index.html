@@ -1,0 +1,361 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Design, inspect, and generate Euro-pallet loads on a centimetre grid.">
+  <meta name="theme-color" content="#f3f6fa">
+  <title>STPal</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230ea5e9'/%3E%3Cpath d='m16 6 9 5v10l-9 5-9-5V11z M7 11l9 5 9-5 M16 16v10 M11.5 8.5l9 5' fill='none' stroke='white' stroke-width='1.6' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="./style.css?v=19">
+  <link rel="stylesheet" href="./vendor/pyscript/core.css">
+  <script defer src="./vendor/lucide/lucide.min.js"></script>
+  <script type="importmap">
+    {"imports": {"three": "./vendor/three/build/three.module.js", "three/addons/": "./vendor/three/examples/jsm/"}}
+  </script>
+  <script type="module" src="./scene.js?v=19"></script>
+  <script type="module" src="./scan-ui.js?v=19"></script>
+  <script type="module" src="./reconstruct-ui.js?v=19"></script>
+  <script type="module" src="./vendor/pyscript/core.js"></script>
+  <script type="py" src="./app.py?v=19" config="./pyscript-v19.json"></script>
+</head>
+<body>
+  <div class="studio" id="studio">
+    <header class="masthead">
+      <div class="brand">
+        <span class="brand-icon" aria-hidden="true"><i data-lucide="package"></i></span>
+        <div><h1>STPal</h1></div>
+      </div>
+      <span class="mast-divider"></span>
+      <div class="document-name"><i data-lucide="layers-3"></i><span id="document-name">Demo pallet</span></div>
+      <div class="mast-actions">
+        <button id="new" class="button subtle" title="Start an empty pallet"><i data-lucide="file-plus-2"></i><span>New</span></button>
+        <button id="import" class="button subtle"><i data-lucide="upload"></i><span>Import</span></button>
+        <button id="export" class="button primary"><i data-lucide="download"></i><span>Export JSON</span></button>
+      </div>
+    </header>
+
+    <nav class="toolbar" aria-label="Editor tools">
+      <div class="segments" aria-label="Display mode">
+        <button id="solid" class="button active" aria-pressed="true" title="Solid"><i data-lucide="box"></i><span>Solid</span></button>
+        <button id="xray" class="button" aria-pressed="false" title="X-Ray"><i data-lucide="scan-line"></i><span>X-Ray</span></button>
+      </div>
+      <div class="separator"></div>
+      <button id="snap" class="button tool active" aria-expanded="false" aria-controls="snap-menu"><i data-lucide="magnet"></i><span>Snapping</span><i data-lucide="chevron-down" class="chevron"></i></button>
+      <div class="separator"></div>
+      <button id="undo" class="button icon-button" title="Undo (Ctrl+Z)" aria-label="Undo"><i data-lucide="undo-2"></i></button>
+      <button id="redo" class="button icon-button" title="Redo (Ctrl+Y)" aria-label="Redo"><i data-lucide="redo-2"></i></button>
+      <button id="mirror-x" class="button tool" title="Mirror pallet along X" aria-label="Mirror X"><i data-lucide="flip-horizontal"></i><span>Mirror X</span></button>
+      <button id="mirror-y" class="button tool" title="Mirror pallet along Y" aria-label="Mirror Y"><i data-lucide="flip-vertical"></i><span>Mirror Y</span></button>
+      <button id="gravity" class="button tool" title="Drop floating boxes onto their supports"><i data-lucide="arrow-down-to-line"></i><span>Gravity Drop</span></button>
+      <button id="face-paint" class="button tool" aria-pressed="false" title="Click or drag a box face to place matching boxes"><i data-lucide="paintbrush"></i><span>Paint faces</span></button>
+      <div class="toolbar-end">
+        <button id="force" class="button tool force" aria-pressed="false" title="Allow Overlap / Force Placement"><i data-lucide="triangle-alert"></i><span>Allow Overlap</span></button>
+        <button id="idle" class="button icon-button active" aria-pressed="true" aria-label="Idle rotation" title="Toggle idle rotation"><i data-lucide="rotate-3d"></i></button>
+        <button id="help" class="button icon-button" aria-label="Keyboard shortcuts" title="Keyboard shortcuts"><i data-lucide="circle-help"></i></button>
+      </div>
+    </nav>
+
+    <div id="snap-menu" class="popover" hidden>
+      <h2>Smart snapping</h2>
+      <label><input id="snap-grid" type="checkbox" checked> 10 mm grid</label>
+      <label><input id="snap-boundary" type="checkbox" checked> Pallet edges</label>
+      <label><input id="snap-face" type="checkbox" checked> Adjacent box faces</label>
+      <label><input id="snap-alignment" type="checkbox" checked> Parallel edges</label>
+      <label><input id="snap-column" type="checkbox" checked> Vertical columns</label>
+    </div>
+
+    <main class="workspace">
+      <aside class="sidebar" id="sidebar" aria-label="Pallet tools">
+        <div class="side-scroll">
+          <section class="mode-section">
+            <label class="section-title" for="mode"><i data-lucide="sliders-horizontal"></i> Workspace mode</label>
+            <select id="mode">
+              <optgroup label="Pallet modes">
+                <option value="visualize">JSON Visualizer</option>
+                <option value="sandbox" selected>Free Sandbox</option>
+                <option value="quota">Quota Builder</option>
+                <option value="groups">Group Generator</option>
+                <option value="batch">Group Batch</option>
+              </optgroup>
+              <optgroup label="Scanning modes">
+                <option value="scan">Pallet Scanning</option>
+                <option value="reconstruct">Reconstruct from Scan Log</option>
+              </optgroup>
+            </select>
+            <p id="mode-description" class="muted">Build and edit your pallet freely.</p>
+          </section>
+          <section id="reconstruct-panel" hidden aria-labelledby="reconstruct-heading">
+            <h2 class="section-title" id="reconstruct-heading"><i data-lucide="boxes"></i> Reconstruct pallet</h2>
+            <form id="reconstruct-form" class="scan-options">
+              <label>Scan log JSON<input id="reconstruct-log" type="file" accept=".json,application/json" required></label>
+              <details>
+                <summary>Choose a local ONNX model</summary>
+                <label>ONNX model<input id="reconstruct-model" type="file" accept=".onnx"></label>
+                <p class="muted">Default: pallet_reconstructor.onnx in the project folder.</p>
+              </details>
+              <button id="reconstruct-run" class="button primary full" type="submit">Reconstruct pallet</button>
+            </form>
+            <progress id="reconstruct-progress" aria-label="Reconstruction progress" hidden></progress>
+            <p id="reconstruct-status" class="muted" role="status" aria-live="polite"></p>
+            <p id="reconstruct-warning" role="status" hidden></p>
+            <output id="reconstruct-summary" aria-live="polite" hidden></output>
+          </section>
+          <section id="palette-section" aria-labelledby="palette-heading">
+            <div class="section-head">
+              <h2 class="section-title" id="palette-heading"><i data-lucide="package-open"></i> Box palette</h2>
+              <button id="spec" class="button icon-button" aria-label="Edit box specification" title="Edit box specification"><i data-lucide="settings-2"></i></button>
+            </div>
+            <div class="palette" id="palette">
+              <button class="box-card" data-type="A" disabled><span class="box-icon"><i data-lucide="package"></i></span><b>Type A</b><span>34 × 27 × 14</span></button>
+              <button class="box-card" data-type="B" disabled><span class="box-icon"><i data-lucide="package"></i></span><b>Type B</b><span>44 × 31 × 14</span></button>
+              <button class="box-card" data-type="C" disabled><span class="box-icon"><i data-lucide="package"></i></span><b>Type C</b><span>40 × 32 × 29</span></button>
+              <button class="box-card" data-type="D" disabled><span class="box-icon"><i data-lucide="package"></i></span><b>Type D</b><span>64 × 40 × 14</span></button>
+              <button class="box-card" data-type="E" disabled><span class="box-icon"><i data-lucide="package"></i></span><b>Type E</b><span>49 × 32 × 30</span></button>
+              <button id="custom" class="box-card custom" disabled><span class="box-icon"><i data-lucide="plus"></i></span><b>Custom</b><span>Custom size</span></button>
+            </div>
+            <p class="palette-note"><i data-lucide="ruler"></i> Dimensions in grid units</p>
+            <div class="workspace-actions">
+              <button id="add-spawner" class="button subtle spawner-button"><i data-lucide="package-plus"></i> Spawner</button>
+              <button id="resolve-spawners" class="button subtle"><i data-lucide="calculator"></i> Calculate spawners</button>
+            </div>
+          </section>
+          <section id="groups-section" aria-labelledby="groups-heading">
+            <h2 class="section-title" id="groups-heading"><i data-lucide="layers"></i> Saved groups</h2>
+            <p id="groups-empty" class="muted">Shift-click boxes, then save them as a group.</p>
+            <div id="group-list" class="group-list"></div>
+            <div class="workspace-actions">
+              <button id="groups-import" class="button subtle"><i data-lucide="upload"></i> Import</button>
+              <button id="groups-export" class="button subtle"><i data-lucide="download"></i> Export</button>
+            </div>
+          </section>
+          <section id="quantities" hidden aria-labelledby="quantity-heading">
+            <h2 class="section-title" id="quantity-heading"><i data-lucide="list-ordered"></i><span id="quantity-title">Target counts</span></h2>
+            <div id="count-fields" class="counts"></div>
+          </section>
+          <section id="generator" hidden aria-labelledby="generator-heading">
+            <h2 class="section-title" id="generator-heading"><i data-lucide="wand-sparkles"></i> Generation settings</h2>
+            <label class="field-row"><span>Max load height</span><input id="max-height" type="number" min="1" max="10000" value="200"><span class="field-unit">cm</span></label>
+            <div id="batch-settings" hidden>
+              <label class="field-row"><span>Pallets to generate</span><input id="batch-count" type="number" min="1" max="1000" step="1" value="10"></label>
+              <div id="batch-count-fields" class="batch-count-fields" aria-label="Box ranges by type"></div>
+              <label class="batch-name">Filename pattern <input id="batch-name" type="text" maxlength="180" value="pallet_{i}.json"></label>
+              <label class="check-row"><input id="batch-mirror" type="checkbox"> Randomly mirror along X and Y</label>
+              <button id="batch-start" class="button primary full"><i data-lucide="folder-open"></i><span>Choose folder and generate</span></button>
+              <button id="batch-stop" class="button subtle full" hidden>Stop batch</button>
+              <p id="batch-status" class="muted" role="status" hidden></p>
+            </div>
+            <button id="generate" class="button primary full"><i data-lucide="wand-sparkles"></i><span id="generate-label">Generate pallet</span></button>
+            <progress id="progress" max="1" value="0" hidden></progress>
+          </section>
+          <section id="scan-panel" hidden aria-labelledby="scan-heading">
+            <h2 class="section-title" id="scan-heading"><i data-lucide="scan-line"></i> Scan simulator</h2>
+            <form id="scan-settings" class="scan-options">
+              <label>Start side<select name="start">
+                <option value="Random">Random</option><option value="FRONT">Front</option><option value="RIGHT">Right</option>
+                <option value="BACK">Back</option><option value="LEFT">Left</option>
+              </select></label>
+              <label>Direction<select name="direction">
+                <option value="clockwise">Clockwise</option><option value="counterclockwise">Counterclockwise</option>
+                <option value="random">Random</option>
+              </select></label>
+              <label>Pattern<select name="pattern" id="scan-pattern"></select></label>
+              <label>Top labels<select name="top">
+                <option value="with-side">With nearest side</option><option value="separate">Final top pass</option>
+              </select></label>
+              <label>Covered labels<select name="hidden">
+                <option value="visible">Visible from outside</option><option value="all">Scan all</option>
+              </select></label>
+              <div class="scan-pair">
+                <label>Skip setting<select name="skipMode"><option value="count">Box count</option>
+                  <option value="probability">Probability (%)</option></select></label>
+                <label id="scan-skip-label"><span>Skip count</span><input name="skip" type="number" min="0" max="10000" value="0" step="1" required></label>
+              </div>
+              <details>
+                <summary>Timing and timestamps</summary>
+                <div id="scan-time-controls" class="scan-options"></div>
+                <label class="check-row"><input id="scan-staged" type="checkbox"> Enable long pauses</label>
+                <div id="scan-pause-controls" hidden></div>
+                <label>Time display<select name="timeFormat"><option value="elapsed">Elapsed</option><option value="clock">Clock time</option></select></label>
+                <label id="scan-clock" hidden>Start time<input name="clock" type="time" step="1" value="12:00:00"></label>
+              </details>
+            </form>
+            <div class="workspace-actions">
+              <button id="scan-start" class="button primary">Start</button>
+              <button id="scan-stop" class="button subtle">Stop / Reset</button>
+              <button id="scan-step" class="button subtle">Step forward</button>
+              <button id="scan-instant" class="button subtle">Generate log</button>
+            </div>
+            <label class="scan-control">Playback speed<select id="scan-speed">
+              <option value=".5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option>
+              <option value="5">5×</option><option value="10">10×</option>
+            </select></label>
+            <label class="check-row"><input id="scan-follow" type="checkbox"> Follow with camera</label>
+            <details class="scan-options">
+              <summary>Scanner sound</summary>
+              <label>Custom beep<input id="scan-sound" type="file" accept=".mp3,.wav,.ogg,audio/mpeg,audio/wav,audio/ogg"></label>
+              <div id="scan-sound-name" class="muted" role="status">Standard scanner beep</div>
+              <label>Volume<input id="scan-volume" type="range" min="0" max="100" value="50"></label>
+              <div class="workspace-actions">
+                <button id="scan-mute" class="button subtle" aria-pressed="false">Mute</button>
+                <button id="scan-sound-reset" class="button subtle">Reset sound</button>
+              </div>
+            </details>
+            <button id="scan-batch-open" class="button subtle full scan-control"><i data-lucide="files"></i> Batch scan logs</button>
+            <p id="scan-status" class="muted" role="status"></p>
+          </section>
+        </div>
+        <div class="sidebar-foot">
+          <span class="foot-icon"><i data-lucide="layers-3"></i></span>
+          <div><strong>Euro pallet</strong><small id="pallet-size">800 × 1,200 × 140 mm</small></div>
+        </div>
+      </aside>
+
+      <section class="stage" aria-label="3D pallet viewport">
+        <div class="viewport" id="viewport" tabindex="0" aria-label="Interactive 3D viewport. Shift-click to select multiple boxes.">
+          <div id="three-canvas"></div>
+          <div id="selection-rectangle" aria-hidden="true" hidden></div>
+          <div class="viewport-head">
+            <button id="projection" class="button view-caption" title="Switch to orthographic projection"><i data-lucide="view"></i><span id="view-label">Perspective</span><i data-lucide="chevron-down" class="chevron"></i></button>
+          </div>
+          <div class="view-actions">
+            <button id="view-perspective" class="button icon-button active" title="3D view" aria-label="3D view" aria-pressed="true"><i data-lucide="box"></i></button>
+            <button id="view-top" class="button icon-button" title="Top view" aria-label="Top view" aria-pressed="false"><i data-lucide="square-dashed"></i></button>
+            <button id="view-front" class="button icon-button" title="Front view" aria-label="Front view" aria-pressed="false"><i data-lucide="panel-top"></i></button>
+          </div>
+          <div class="view-bottom">
+            <div class="axes" aria-hidden="true"><span class="axis-z">Z</span><span class="axis-y">Y</span><span class="axis-x">X</span><i></i></div>
+            <div id="xray-legend" class="xray-legend" hidden><span></span> Occluded label</div>
+          </div>
+          <div id="boot" class="boot" role="status"><span class="spinner"></span><span id="boot-message">Loading the Python workspace…</span></div>
+          <div id="toast" class="toast" role="status" hidden></div>
+        </div>
+        <div class="metrics" aria-label="Pallet statistics">
+          <div><span class="stat-icon"><i data-lucide="package"></i></span><div><span>Boxes</span><strong id="metric-count">—</strong></div></div>
+          <div><span class="stat-icon"><i data-lucide="ruler"></i></span><div><span>Load height</span>
+            <div class="height-value"><strong id="metric-height">—</strong>
+              <span id="height-band" class="height-band" hidden>
+                <i data-lucide="bus" data-height-icon="bus" aria-hidden="true"></i>
+                <i data-lucide="truck" data-height-icon="truck" aria-hidden="true"></i>
+                <i data-lucide="triangle-alert" data-height-icon="over" aria-hidden="true"></i>
+                <span id="height-category"></span>
+              </span>
+            </div>
+          </div></div>
+          <div><span class="stat-icon"><i data-lucide="boxes"></i></span><div><span>Box volume</span><strong id="metric-volume">—</strong></div></div>
+          <div id="collision-stat"><span class="stat-icon"><i data-lucide="circle-check"></i></span><div><span>Overlap check</span><strong id="metric-collisions">—</strong></div></div>
+        </div>
+      </section>
+
+      <aside class="inspector" id="inspector" aria-label="Box inspector">
+        <div id="inspector-head" class="inspector-head"><h2 class="section-title"><i data-lucide="scan"></i> Inspector</h2><span id="selection-id" class="selection-id">—</span></div>
+        <div id="inspector-empty" class="empty-selection"><i data-lucide="mouse-pointer-2"></i><strong>No box selected</strong><p>Click a box in the viewport to inspect it.</p></div>
+        <div id="inspector-body" hidden>
+          <div class="selection-card">
+            <span class="selection-icon" id="selection-icon"><i data-lucide="package"></i></span>
+            <div><strong id="selected-name"></strong><small id="selected-code"></small></div>
+          </div>
+          <section aria-labelledby="position-heading">
+            <h3 id="position-heading">Corner position <span>cm</span></h3>
+            <div class="coordinates">
+              <label class="coordinate c-x"><span>X</span><input type="number" step="1" id="pos-x" aria-label="X position"></label>
+              <label class="coordinate c-y"><span>Y</span><input type="number" step="1" id="pos-y" aria-label="Y position"></label>
+              <label class="coordinate c-z"><span>Z</span><input type="number" step="1" min="0" id="pos-z" aria-label="Z position"></label>
+            </div>
+          </section>
+          <section id="single-dims" aria-labelledby="dims-heading">
+            <h3 id="dims-heading">Dimensions <span>cm</span></h3>
+            <div class="coordinates">
+              <div class="coordinate"><span>W</span><output id="dim-x"></output></div>
+              <div class="coordinate"><span>L</span><output id="dim-y"></output></div>
+              <div class="coordinate"><span>H</span><output id="dim-z"></output></div>
+            </div>
+          </section>
+          <section id="single-label">
+            <h3><label for="label-normal">Label face</label></h3>
+            <select id="label-normal">
+              <option value="FRONT">Front (−Y)</option><option value="BACK">Back (+Y)</option>
+              <option value="LEFT">Left (−X)</option><option value="RIGHT">Right (+X)</option>
+              <option value="TOP">Top (+Z)</option><option value="BOTTOM">Bottom (−Z)</option>
+            </select>
+            <div class="label-state" id="label-state"></div>
+          </section>
+          <div class="selection-actions"><button id="duplicate" class="button subtle"><i data-lucide="copy"></i> Duplicate</button><button id="delete" class="button subtle danger" title="Delete selected box" aria-label="Delete selected box"><i data-lucide="trash-2"></i></button></div>
+          <div class="workspace-actions">
+            <button id="save-group" class="button subtle"><i data-lucide="bookmark-plus"></i> Save group</button>
+            <button id="edit-spawner" class="button subtle spawner-button" hidden><i data-lucide="settings-2"></i> Edit spawner</button>
+            <button id="add-substitute" class="button subtle" hidden><i data-lucide="repeat-2"></i> <span id="substitution-label">Box substitution</span></button>
+            <button id="link-spawners" class="button subtle" hidden><i data-lucide="link"></i> <span id="link-spawner-label">Link spawners</span></button>
+            <button id="unlink-spawner" class="button subtle" hidden><i data-lucide="unlink"></i> <span id="unlink-spawner-label">Unlink spawner</span></button>
+          </div>
+          <label id="batch-marker-field" class="overflow-field" hidden>Batch marker<select id="batch-marker"></select></label>
+          <label id="overflow-field" class="overflow-field" hidden>Overflow direction
+            <select id="overflow-direction">
+              <option value="TOP">Up (+Z)</option><option value="BOTTOM">Down (−Z)</option>
+              <option value="RIGHT">Right (+X)</option><option value="LEFT">Left (−X)</option>
+              <option value="BACK">Back (+Y)</option><option value="FRONT">Front (−Y)</option>
+            </select>
+          </label>
+        </div>
+        <div id="scan-log" hidden>
+          <div class="inspector-head"><h2 class="section-title"><i data-lucide="list-ordered"></i> Scan log</h2>
+            <output id="scan-count" aria-label="Scanned boxes">0 / 0</output></div>
+          <progress id="scan-progress" max="1" value="0" aria-label="Scan progress"></progress>
+          <div id="scan-table-scroll">
+            <table class="scan-table">
+              <thead><tr><th scope="col">#</th><th scope="col">Item code</th><th scope="col">Added</th><th scope="col">Type</th></tr></thead>
+              <tbody id="scan-rows"></tbody>
+            </table>
+          </div>
+          <div class="scan-exports workspace-actions">
+            <button id="scan-export-csv" class="button subtle" disabled>CSV</button>
+            <button id="scan-export-json" class="button subtle" disabled>Clean JSON</button>
+            <button id="scan-export-extended" class="button subtle" disabled>Extended JSON</button>
+          </div>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <dialog id="dialog">
+    <form id="dialog-form">
+      <div class="dialog-head"><h2 id="dialog-title"></h2><button id="dialog-close" type="button" class="button icon-button" aria-label="Close dialog"><i data-lucide="x"></i></button></div>
+      <div id="dialog-content"></div>
+      <div id="dialog-error" role="alert" hidden></div>
+      <div class="dialog-actions">
+        <button id="dialog-cancel" type="button" class="button subtle">Cancel</button>
+        <button id="dialog-submit" type="submit" class="button primary">Apply</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="scan-batch-dialog" aria-labelledby="scan-batch-heading">
+    <div class="dialog-head"><h2 id="scan-batch-heading">Batch scan logs</h2>
+      <button id="scan-batch-close" class="button icon-button" aria-label="Close batch"><i data-lucide="x"></i></button></div>
+    <form id="scan-batch-form" class="scan-options">
+      <div class="scan-pair">
+        <label>Pallet folder<input id="scan-folder" type="file" webkitdirectory multiple></label>
+        <label>Pallet JSON files<input id="scan-files" type="file" accept=".json,application/json" multiple></label>
+      </div>
+      <output id="scan-files-status" class="muted">0 JSON files selected</output>
+      <label>Variants per pallet<input id="scan-variants" type="number" min="1" max="10" value="3" required></label>
+      <label>Pattern scope<select id="scan-batch-scope"><option value="random-pallet">One pattern per pallet</option>
+        <option value="random-side">Random per side</option></select></label>
+      <fieldset><legend>Allowed patterns</legend><div id="scan-allowed"></div></fieldset>
+      <fieldset><legend>Output files</legend>
+        <label class="check-row"><input type="checkbox" name="format" value="json" checked> Clean JSON</label>
+        <label class="check-row"><input type="checkbox" name="format" value="extended"> Extended JSON</label>
+        <label class="check-row"><input type="checkbox" name="format" value="csv"> CSV</label>
+      </fieldset>
+      <p class="muted">Uses the simulator's visibility, skip, timing and long-pause settings.</p>
+      <div class="dialog-actions">
+        <button id="scan-batch-run" class="button primary" type="submit">Generate ZIP</button>
+        <button id="scan-batch-cancel" class="button subtle" type="button" hidden>Cancel batch</button>
+        <button id="scan-batch-download" class="button subtle" type="button" disabled>Download ZIP</button>
+      </div>
+      <progress id="scan-batch-progress" max="1" value="0" aria-label="Batch progress"></progress>
+      <output id="scan-batch-status" class="muted" role="status"></output>
+    </form>
+  </dialog>
+  <noscript>This workspace requires JavaScript to run Python and render the pallet.</noscript>
+</body>
+</html>
