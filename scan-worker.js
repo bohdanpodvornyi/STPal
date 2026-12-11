@@ -1,5 +1,5 @@
-import {SIDES, planScan, preparePallet, scanCsv, scanJson, shuffled} from './scan-core.js?v=19';
-import {ScanZip} from './scan-zip.js?v=19';
+import {SIDES, planScan, preparePallet, scanCsv, scanJson, shuffled} from './scan-core.js?v=23';
+import {ScanZip} from './scan-zip.js?v=23';
 
 function fileStem(name) {
   return name.replace(/\.json$/i, '').normalize('NFC')

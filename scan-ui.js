@@ -1,4 +1,4 @@
-import {DEFAULT_SCAN, PATTERNS, planScan, preparePallet, scanCsv, scanJson} from './scan-core.js?v=19';
+import {DEFAULT_SCAN, PATTERNS, planScan, preparePallet, scanCsv, scanJson} from './scan-core.js?v=23';
 
 const el = id => document.getElementById(id);
 const on = (id, event, callback) => el(id).addEventListener(event, callback);
@@ -74,6 +74,11 @@ class ScannerSound {
     this.context = null;
     this.gain = null;
     this.custom = null;
+    this.project = null;
+    this.projectFile = null;
+    this.projectSound = null;
+    this.projectReady = false;
+    this.pendingBeep = false;
     this.muted = false;
     this.last = -Infinity;
     this.revision = 0;
@@ -86,25 +91,53 @@ class ScannerSound {
     }
     this.volume();
   }
+  preloadProject() {
+    this.projectFile ??= fetch(new URL('./scan.wav', import.meta.url), {cache:'no-cache'}).then(response =>
+      response.ok ? response.arrayBuffer() : null).catch(() => null);
+    return this.projectFile;
+  }
+  loadProject() {
+    this.projectSound ??= this.preloadProject().then(bytes =>
+      bytes ? this.context.decodeAudioData(bytes) : null).catch(() => null).then(buffer => {
+        this.project = buffer;
+        this.projectReady = true;
+        if (!this.custom && !el('scan-sound').files.length) text('scan-sound-name', this.projectName());
+      });
+    return this.projectSound;
+  }
+  projectName() {
+    return this.project ? 'Project sound (scan.wav)' : 'Standard scanner beep';
+  }
   async unlock() {
     this.setup();
-    await this.context.resume();
+    await Promise.all([this.context.resume(), this.custom ? undefined : this.loadProject()]);
   }
   volume() {
     if (this.gain) this.gain.gain.value = this.muted ? 0 : Number(el('scan-volume').value) / 100;
   }
   beep() {
     if (!this.context || this.context.state !== 'running' || this.muted || !+el('scan-volume').value) return;
+    if (!this.custom && !this.projectReady) {
+      if (!this.pendingBeep) {
+        this.pendingBeep = true;
+        this.loadProject().then(() => {
+          this.pendingBeep = false;
+          this.beep();
+        });
+      }
+      return;
+    }
     const time = this.context.currentTime;
     if (time - this.last < .035) return;
     this.last = time;
-    if (this.custom) {
+    const buffer = this.custom ?? this.project;
+    if (buffer) {
       const source = this.context.createBufferSource();
-      source.buffer = this.custom;
+      source.buffer = buffer;
       source.connect(this.gain);
       source.onended = () => source.disconnect();
       const speed = Number(el('scan-speed').value);
-      source.start(time, 0, Math.min(this.custom.duration, speed >= 5 ? .18 : 1));
+      source.start(time, 0, Math.min(buffer.duration, speed >= 5 ? .18 : 1));
       return;
     }
     const tone = this.context.createOscillator(), envelope = this.context.createGain();
@@ -122,7 +155,8 @@ class ScannerSound {
     this.revision++;
     this.custom = null;
     el('scan-sound').value = '';
-    text('scan-sound-name', 'Standard scanner beep');
+    text('scan-sound-name', this.projectSound ? this.projectName() : 'Project sound (scan.wav)');
+    if (this.context) this.loadProject();
   }
   async load(file) {
     if (!file) return;
@@ -136,12 +170,18 @@ class ScannerSound {
     } catch {
       if (revision !== this.revision) return;
       this.reset();
-      text('scan-sound-name', 'Audio could not be decoded. Using standard beep.');
+      await this.loadProject();
+      if (revision + 1 === this.revision) {
+        text('scan-sound-name', 'Audio could not be decoded. Using ' + this.projectName() + '.');
+      }
     }
   }
 }
 
 const sound = new ScannerSound();
+on('mode', 'change', () => {
+  if (el('mode').value === 'scan') sound.preloadProject();
+});
 on('scan-volume', 'input', () => sound.volume());
 on('scan-sound', 'change', () => sound.load(el('scan-sound').files[0]));
 on('scan-sound-reset', 'click', () => sound.reset());
@@ -423,7 +463,7 @@ batch.addEventListener('submit', event => {
     progress.max = files.length;
     progress.value = 0;
     batchStatus('Processed 0 / ' + files.length);
-    worker = new Worker(new URL('./scan-worker.js?v=19', import.meta.url), {type:'module'});
+    worker = new Worker(new URL('./scan-worker.js?v=23', import.meta.url), {type:'module'});
     disableBatch(true);
     const finish = message => {
       worker.terminate();

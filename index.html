@@ -7,17 +7,17 @@
   <meta name="theme-color" content="#f3f6fa">
   <title>STPal</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230ea5e9'/%3E%3Cpath d='m16 6 9 5v10l-9 5-9-5V11z M7 11l9 5 9-5 M16 16v10 M11.5 8.5l9 5' fill='none' stroke='white' stroke-width='1.6' stroke-linejoin='round'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="./style.css?v=19">
+  <link rel="stylesheet" href="./style.css?v=23">
   <link rel="stylesheet" href="./vendor/pyscript/core.css">
   <script defer src="./vendor/lucide/lucide.min.js"></script>
   <script type="importmap">
     {"imports": {"three": "./vendor/three/build/three.module.js", "three/addons/": "./vendor/three/examples/jsm/"}}
   </script>
-  <script type="module" src="./scene.js?v=19"></script>
-  <script type="module" src="./scan-ui.js?v=19"></script>
-  <script type="module" src="./reconstruct-ui.js?v=19"></script>
+  <script type="module" src="./scene.js?v=23"></script>
+  <script type="module" src="./scan-ui.js?v=23"></script>
+  <script type="module" src="./reconstruct-ui.js?v=23"></script>
   <script type="module" src="./vendor/pyscript/core.js"></script>
-  <script type="py" src="./app.py?v=19" config="./pyscript-v19.json"></script>
+  <script type="py" src="./app.py?v=23" config="./pyscript-v23.json"></script>
 </head>
 <body>
   <div class="studio" id="studio">
@@ -52,6 +52,7 @@
       <div class="toolbar-end">
         <button id="force" class="button tool force" aria-pressed="false" title="Allow Overlap / Force Placement"><i data-lucide="triangle-alert"></i><span>Allow Overlap</span></button>
         <button id="idle" class="button icon-button active" aria-pressed="true" aria-label="Idle rotation" title="Toggle idle rotation"><i data-lucide="rotate-3d"></i></button>
+        <button id="box-appearance" class="button icon-button" aria-label="Box textures" title="Box textures"><i data-lucide="image"></i></button>
         <button id="help" class="button icon-button" aria-label="Keyboard shortcuts" title="Keyboard shortcuts"><i data-lucide="circle-help"></i></button>
       </div>
     </nav>
@@ -92,13 +93,26 @@
               <details>
                 <summary>Choose a local ONNX model</summary>
                 <label>ONNX model<input id="reconstruct-model" type="file" accept=".onnx"></label>
-                <p class="muted">Default: pallet_reconstructor.onnx in the project folder.</p>
+                <p class="muted">Default: pallet_reconstructor_v4_rank.onnx in the project folder.</p>
               </details>
               <button id="reconstruct-run" class="button primary full" type="submit">Reconstruct pallet</button>
             </form>
             <progress id="reconstruct-progress" aria-label="Reconstruction progress" hidden></progress>
             <p id="reconstruct-status" class="muted" role="status" aria-live="polite"></p>
             <p id="reconstruct-warning" role="status" hidden></p>
+            <div id="reconstruct-results" class="scan-options" hidden>
+              <label>Hypothesis<select id="reconstruct-head"></select></label>
+              <label>Geometry<select id="reconstruct-geometry">
+                <option value="raw">RAW</option>
+                <option value="settled">Settled</option>
+              </select></label>
+              <label class="check-row"><input id="reconstruct-heat" type="checkbox"> Missing parcel heat map</label>
+              <label>Highlighted zones<select id="reconstruct-heat-depth" disabled>
+                <option value="3">Top 3</option>
+                <option value="5">Top 5</option>
+              </select></label>
+              <p id="reconstruct-peak" class="muted" role="status" hidden></p>
+            </div>
             <output id="reconstruct-summary" aria-live="polite" hidden></output>
           </section>
           <section id="palette-section" aria-labelledby="palette-heading">
@@ -194,7 +208,7 @@
             <details class="scan-options">
               <summary>Scanner sound</summary>
               <label>Custom beep<input id="scan-sound" type="file" accept=".mp3,.wav,.ogg,audio/mpeg,audio/wav,audio/ogg"></label>
-              <div id="scan-sound-name" class="muted" role="status">Standard scanner beep</div>
+              <div id="scan-sound-name" class="muted" role="status">Project sound (scan.wav)</div>
               <label>Volume<input id="scan-volume" type="range" min="0" max="100" value="50"></label>
               <div class="workspace-actions">
                 <button id="scan-mute" class="button subtle" aria-pressed="false">Mute</button>
@@ -325,6 +339,22 @@
       <div class="dialog-actions">
         <button id="dialog-cancel" type="button" class="button subtle">Cancel</button>
         <button id="dialog-submit" type="submit" class="button primary">Apply</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="box-texture-dialog" aria-labelledby="box-texture-title">
+    <form method="dialog">
+      <div class="dialog-head"><h2 id="box-texture-title">Box textures</h2></div>
+      <div class="scan-options">
+        <p class="muted">Use images 1024 px wide and 512 px high. Project files load automatically.</p>
+        <label>Two largest faces (logo)<input id="box-texture-sides" type="file" accept="image/png,image/jpeg,image/webp"></label>
+        <p id="box-texture-sides-status" class="muted" role="status">Project file: box-sides.png</p>
+        <label>Four smaller faces<input id="box-texture-edges" type="file" accept="image/png,image/jpeg,image/webp"></label>
+        <p id="box-texture-edges-status" class="muted" role="status">Project file: box-edges.png</p>
+      </div>
+      <div class="dialog-actions">
+        <button id="box-texture-reset" type="button" class="button subtle">Use project textures</button>
+        <button class="button primary">Done</button>
       </div>
     </form>
   </dialog>

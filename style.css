@@ -393,3 +393,9 @@ dialog::backdrop { background: #172a426b; backdrop-filter: blur(2px); }
 #reconstruct-summary { display: block; color: #155e44; }
 #reconstruct-warning { color: #925400; }
 #reconstruct-status.reconstruct-error { color: #b91c1c; }
+
+#reconstruct-results { margin-top: 10px; }
+#reconstruct-peak { margin: 0; font-size: 12px; }
+
+#box-texture-dialog form { padding: 17px; }
+#box-texture-dialog .scan-options p { margin: 0; overflow-wrap: anywhere; }

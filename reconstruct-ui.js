@@ -1,3 +1,5 @@
+import {PALLET, settlePrediction} from './reconstruct-core.js?v=23';
+
 const el = id => document.getElementById(id);
 const form = el('reconstruct-form');
 const log = el('reconstruct-log');
@@ -5,8 +7,17 @@ const model = el('reconstruct-model');
 const status = el('reconstruct-status');
 const warning = el('reconstruct-warning');
 const summary = el('reconstruct-summary');
+const controls = el('reconstruct-results');
+const head = el('reconstruct-head');
+const geometry = el('reconstruct-geometry');
+const heat = el('reconstruct-heat');
+const depth = el('reconstruct-heat-depth');
+const peak = el('reconstruct-peak');
 const mode = el('mode');
-let worker, busy = false, abandoned = false, revision = 0;
+
+let worker, busy = false, modelRevision = 0, result = null, pendingDisplay = false;
+const settled = new WeakMap();
+const selected = () => result?.hypotheses[Number(head.value)];
 
 function setBusy(value) {
   busy = value;
@@ -21,33 +32,72 @@ function fail(message) {
   status.classList.add('reconstruct-error');
 }
 
+function updateHeat() {
+  const candidates = selected()?.missingCandidates ?? [];
+  const visible = mode.value === 'reconstruct' && heat.checked && candidates.length > 0;
+  heat.disabled = !candidates.length;
+  depth.disabled = !visible;
+  peak.hidden = !visible;
+  if (visible) {
+    const {afterScan, probability} = candidates[0];
+    peak.textContent = 'Top zone after scan #' + (afterScan + 1) + ' · ' + (probability * 100).toFixed(1) + '%';
+  }
+  window.palletScene?.setReconstructionHeat(visible ? candidates.slice(0, Number(depth.value)) : []);
+}
+
 function clearResult() {
+  result = null;
+  pendingDisplay = false;
   status.classList.remove('reconstruct-error');
   status.textContent = '';
   warning.hidden = true;
   summary.hidden = true;
+  controls.hidden = true;
+  heat.checked = false;
+  updateHeat();
 }
 
-model.addEventListener('change', () => {
-  revision++;
-  clearResult();
-});
-log.addEventListener('change', clearResult);
-mode.addEventListener('change', () => {
-  if (busy && mode.value !== 'reconstruct') abandoned = true;
-});
+function showHypothesis(fit = false) {
+  const hypothesis = selected();
+  if (!hypothesis || mode.value !== 'reconstruct') return;
+  let boxes = hypothesis.boxes;
+  if (geometry.value === 'settled') {
+    if (!settled.has(hypothesis)) settled.set(hypothesis, settlePrediction(boxes));
+    boxes = settled.get(hypothesis);
+  }
+  const detail = {
+    payload:JSON.stringify({pallet_dims:PALLET, boxes}), name:result.name,
+    fit, accepted:false, error:'',
+  };
+  window.dispatchEvent(new CustomEvent('stpal-reconstruction', {detail}));
+  if (!detail.accepted) {
+    fail(detail.error || 'The workspace is not ready to open the pallet.');
+    return;
+  }
+  pendingDisplay = false;
+  controls.hidden = false;
+  summary.textContent = detail.count + ' boxes reconstructed · load ' + detail.height + ' cm · '
+    + (detail.height + PALLET[2]) + ' cm including pallet · '
+    + (detail.collisions ? detail.collisions + ' boxes with overlaps' : 'no collisions');
+  summary.hidden = false;
+  status.classList.remove('reconstruct-error');
+  status.textContent = 'Reconstruction complete.';
+  updateHeat();
+}
 
-form.addEventListener('submit', event => {
-  event.preventDefault();
+function run() {
   if (busy || !log.files.length || mode.value !== 'reconstruct') return;
+  if (result) {
+    if (pendingDisplay) showHypothesis(true);
+    return;
+  }
   clearResult();
   setBusy(true);
-  abandoned = false;
   status.textContent = 'Preparing scan log…';
   const file = log.files[0];
   const selectedModel = model.files[0] ?? null;
   try {
-    worker ??= new Worker(new URL('./reconstruct-worker.js?v=19', import.meta.url), {type:'module'});
+    worker ??= new Worker(new URL('./reconstruct-worker.js?v=23', import.meta.url), {type:'module'});
     worker.onerror = event => {
       worker.terminate();
       worker = undefined;
@@ -64,29 +114,47 @@ form.addEventListener('submit', event => {
         fail(data.message);
       } else if (data.kind === 'result') {
         setBusy(false);
-        if (abandoned || mode.value !== 'reconstruct') {
-          status.textContent = 'Run reconstruction again to open the result in this workspace.';
-          return;
+        result = {hypotheses:data.hypotheses, name:file.name.replace(/\.json$/i, '')};
+        pendingDisplay = true;
+        head.replaceChildren(...data.hypotheses.map(({confidence}, index) =>
+          new Option('Hypothesis ' + (index + 1) + ' (' + (confidence * 100).toFixed(1) + '%)', index)));
+        head.value = '0';
+        if (mode.value === 'reconstruct') {
+          status.textContent = 'Building pallet…';
+          showHypothesis(true);
+        } else {
+          status.textContent = 'Reconstruction ready.';
         }
-        status.textContent = 'Building pallet…';
-        const detail = {
-          payload: JSON.stringify(data.pallet), name:file.name.replace(/\.json$/i, ''),
-          accepted:false, error:'',
-        };
-        window.dispatchEvent(new CustomEvent('stpal-reconstruction', {detail}));
-        if (!detail.accepted) {
-          fail(detail.error || 'The workspace is not ready to open the pallet.');
-          return;
-        }
-        summary.textContent = detail.count + ' boxes reconstructed · load ' + detail.height + ' cm · '
-          + (detail.height + 14) + ' cm including pallet · '
-          + (detail.collisions ? detail.collisions + ' boxes with overlaps' : 'no collisions');
-        summary.hidden = false;
-        status.textContent = 'Reconstruction complete.';
       }
     };
-    worker.postMessage({log:file, model:selectedModel, key:selectedModel ? revision : 'default'});
+    worker.postMessage({log:file, model:selectedModel, key:selectedModel ? modelRevision : 'default'});
   } catch (error) {
     fail(error.message);
   }
+}
+
+model.addEventListener('change', () => {
+  modelRevision++;
+  clearResult();
+  run();
+});
+log.addEventListener('change', () => {
+  clearResult();
+  run();
+});
+mode.addEventListener('change', () => {
+  if (mode.value !== 'reconstruct') {
+    heat.checked = false;
+    updateHeat();
+  } else if (pendingDisplay) {
+    queueMicrotask(() => showHypothesis(true));
+  }
+});
+head.addEventListener('change', () => showHypothesis());
+geometry.addEventListener('change', () => showHypothesis());
+heat.addEventListener('change', updateHeat);
+depth.addEventListener('change', updateHeat);
+form.addEventListener('submit', event => {
+  event.preventDefault();
+  run();
 });

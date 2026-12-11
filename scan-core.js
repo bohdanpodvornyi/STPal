@@ -1,14 +1,14 @@
 export const SIDES = ['FRONT', 'RIGHT', 'BACK', 'LEFT'];
 export const PATTERNS = {
-  'vertical-snake': 'Vertical snake',
-  'horizontal-snake': 'Horizontal snake',
+  'vertical-snake-right': 'Vertical Snake Right',
+  'vertical-snake-left': 'Vertical Snake Left',
+  'horizontal-snake': 'Horizontal Snake (top to bottom)',
   'vertical-down': 'Vertical, top to bottom',
-  'vertical-up': 'Vertical, bottom to top',
   'horizontal-right': 'Horizontal, left to right',
   'horizontal-left': 'Horizontal, right to left',
 };
 export const DEFAULT_SCAN = {
-  start: 'Random', direction: 'clockwise', top: 'with-side', pattern: 'vertical-snake',
+  start: 'Random', direction: 'clockwise', top: 'with-side', pattern: 'vertical-snake-right',
   allowed: Object.keys(PATTERNS), hidden: 'visible', skipMode: 'count', skip: 0, tolerance: 3,
   scanMin: .45, scanMax: 1.1, secondsPerMeter: .8, cornerMin: 2.5, cornerMax: 5,
   retryChance: 5, retryMin: 1.5, retryMax: 3.5, hiddenMin: 1.5, hiddenMax: 3,
@@ -109,8 +109,8 @@ function projection(box, side) {
 
 export function orderOnSide(boxes, side, pattern, tolerance) {
   const vertical = pattern.startsWith('vertical');
-  const snake = pattern.endsWith('snake');
-  const reverseFirst = pattern === 'vertical-down' || pattern === 'vertical-snake' || pattern === 'horizontal-left';
+  const snake = pattern.startsWith('vertical-snake') || pattern === 'horizontal-snake';
+  const reverseFirst = vertical || pattern === 'horizontal-left';
   const projected = boxes.map(box => {
     const [u, v] = projection(box, side);
     return {box, primary: vertical ? u : v, secondary: vertical ? v : u};
@@ -121,6 +121,8 @@ export function orderOnSide(boxes, side, pattern, tolerance) {
     if (!lane || item.primary - lane[0].primary > tolerance) lanes.push([item]);
     else lane.push(item);
   }
+  // Lanes are grouped in ascending order before choosing which edge to start from.
+  if (pattern === 'vertical-snake-left' || pattern === 'horizontal-snake') lanes.reverse();
   return lanes.flatMap((lane, i) => {
     const sign = reverseFirst !== (snake && i % 2 === 1) ? -1 : 1;
     return lane.sort((a,b) => sign * (a.secondary - b.secondary) || a.primary - b.primary
@@ -145,10 +147,14 @@ export function scanTime(ms, format, start = '12:00:00') {
 
 function itemCode(box) {
   const supplied = box.item_code ?? box.barcode;
-  if (typeof supplied === 'string' && supplied.trim()) return supplied.trim();
+  if (typeof supplied === 'string' && supplied.trim()) {
+    const code = supplied.trim();
+    const legacy = /^PL-([A-Z0-9]+)-(\d{5,})$/.exec(code);
+    return legacy ? 'ANS00' + legacy[1] + legacy[2].replace(/^0+(?=\d{4})/, '') : code;
+  }
   if (Number.isSafeInteger(supplied) && supplied >= 0) return String(supplied);
-  const type = box.type.toUpperCase().replace(/[^A-Z0-9]+/g, '-') || 'CUSTOM';
-  return 'PL-' + type + '-' + pad(box.id, 5);
+  const type = box.type.toUpperCase().replace(/[^A-Z0-9]+/g, '') || 'CUSTOM';
+  return 'ANS00' + type + pad(box.id, 4);
 }
 
 export function planScan(prepared, filename, settings = {}, rng = Math.random) {

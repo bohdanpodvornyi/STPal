@@ -5,7 +5,9 @@
  */
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { marqueePicker } from './marquee.js?v=19';
+import { BOX_TEXTURE_WIDTH, BOX_TEXTURE_HEIGHT, largestFaceAxis, parcelGeometry } from './box-appearance.js?v=23';
+import { heatVoxels } from './reconstruct-heat.js?v=23';
+import { marqueePicker } from './marquee.js?v=23';
 
 const mount = document.getElementById('three-canvas');
 const viewport = document.getElementById('viewport');
@@ -115,6 +117,60 @@ function initialize() {
   laser.visible = false;
   laser.add(beam, glow);
   world.add(laser);
+  const heatCloud = new THREE.Group();
+  const heatPeak = new THREE.Group();
+  world.add(heatCloud, heatPeak);
+  heatPeak.visible = false;
+  const cold = new THREE.Color(0x4a0410), warm = new THREE.Color(0xc8281e), hot = new THREE.Color(0xffe600);
+  const peakGeometry = new THREE.SphereGeometry(1, 16, 12);
+  const marker = new THREE.Mesh(peakGeometry, new THREE.MeshBasicMaterial({
+    color:0xfff000, transparent:true, depthTest:false, depthWrite:false, toneMapped:false,
+  }));
+  const halo = new THREE.Mesh(peakGeometry, new THREE.MeshBasicMaterial({
+    color:0xfff000, transparent:true, depthTest:false, depthWrite:false, toneMapped:false, opacity:.21,
+  }));
+  halo.renderOrder = 29;
+  marker.renderOrder = 30;
+  heatPeak.add(halo, marker);
+  let heatActive = false;
+
+  function setReconstructionHeat(candidates) {
+    clear(heatCloud);
+    const active = candidates.length > 0;
+    heatPeak.visible = active;
+    if (active) {
+      const voxels = heatVoxels(candidates);
+      if (voxels.length) {
+        const cloud = new THREE.InstancedMesh(
+          new THREE.SphereGeometry(1, 7, 5),
+          new THREE.MeshBasicMaterial({transparent:true, opacity:.34, depthWrite:false, toneMapped:false}),
+          voxels.length,
+        );
+        const matrix = new THREE.Matrix4(), color = new THREE.Color();
+        voxels.forEach(([x, y, z, t], index) => {
+          matrix.makeScale(.65 + t * 1.6, .65 + t * 1.6, .65 + t * 1.6).setPosition(x, y, z);
+          cloud.setMatrixAt(index, matrix);
+          cloud.setColorAt(index, t < .5 ? color.copy(cold).lerp(warm, t * 2)
+            : color.copy(warm).lerp(hot, (t - .5) * 2));
+        });
+        cloud.instanceMatrix.needsUpdate = true;
+        cloud.instanceColor.needsUpdate = true;
+        cloud.renderOrder = 15;
+        heatCloud.add(cloud);
+      }
+      heatPeak.position.fromArray(candidates[0].center);
+    }
+    if (active !== heatActive) {
+      heatActive = active;
+      for (const box of state?.boxes ?? []) {
+        const visual = meshes.get(box.id);
+        if (visual) paintBox(visual, box);
+      }
+      renderer.shadowMap.needsUpdate = true;
+    }
+    dirty = true;
+  }
+
   let scanFaces = new Map(), scanOn = false, activeScan = null, scanTurn = null;
   const scanned = new Set();
 
@@ -262,6 +318,90 @@ function initialize() {
       ctx.stroke();
     }
   });
+  const parcelGeometries = [0, 1, 2].map(axis => {
+    const geometry = parcelGeometry(cube, axis);
+    shared.add(geometry);
+    return geometry;
+  });
+  const boxTextures = {
+    sides:{filename:'box-sides.png', fallback:'Default cardboard', current:null, version:0},
+    edges:{filename:'box-edges.png', fallback:'Default cardboard', current:null, version:0},
+  };
+
+  function applyBoxTexture(slot, entry) {
+    const previous = slot.current;
+    slot.current = entry;
+    for (const box of state?.boxes ?? []) {
+      const visual = meshes.get(box.id);
+      if (visual) paintBox(visual, box);
+    }
+    if (previous?.local && previous !== entry) previous.map.dispose();
+    dirty = true;
+  }
+
+  async function decodeBoxTexture(blob) {
+    const bitmap = await createImageBitmap(blob);
+    try {
+      if (bitmap.width !== BOX_TEXTURE_WIDTH || bitmap.height !== BOX_TEXTURE_HEIGHT) {
+        throw new Error('Expected 1024 px wide × 512 px high. Received '
+          + bitmap.width + ' × ' + bitmap.height + ' px.');
+      }
+      return texture(BOX_TEXTURE_WIDTH, BOX_TEXTURE_HEIGHT, ctx => {
+        ctx.drawImage(cardboard.image, 0, 0, BOX_TEXTURE_WIDTH, BOX_TEXTURE_HEIGHT);
+        ctx.drawImage(bitmap, 0, 0);
+      });
+    } finally {
+      bitmap.close();
+    }
+  }
+
+  for (const [part, slot] of Object.entries(boxTextures)) {
+    const input = document.getElementById('box-texture-' + part);
+    const status = document.getElementById('box-texture-' + part + '-status');
+    async function useProject() {
+      const version = ++slot.version;
+      input.value = '';
+      try {
+        slot.project ??= fetch(new URL('./' + slot.filename, import.meta.url), {cache:'no-cache'}).then(async response => {
+          if (response.status === 404) return null;
+          if (!response.ok) throw new Error('HTTP ' + response.status);
+          return {map:await decodeBoxTexture(await response.blob()), name:slot.filename};
+        });
+        const entry = await slot.project;
+        if (version !== slot.version) return;
+        applyBoxTexture(slot, entry);
+        status.textContent = entry?.name ?? slot.fallback;
+      } catch (error) {
+        slot.project = null;
+        if (version !== slot.version) return;
+        applyBoxTexture(slot, null);
+        status.textContent = slot.filename + ': ' + error.message;
+      }
+    }
+    input.addEventListener('change', async () => {
+      const file = input.files[0];
+      if (!file) return;
+      const version = ++slot.version;
+      try {
+        const map = await decodeBoxTexture(file);
+        if (version !== slot.version) {
+          map.dispose();
+          return;
+        }
+        applyBoxTexture(slot, {map, name:file.name, local:true});
+        status.textContent = file.name;
+      } catch (error) {
+        if (version !== slot.version) return;
+        input.value = '';
+        status.textContent = error.message || 'This image could not be opened.';
+      }
+    });
+    document.getElementById('box-texture-reset').addEventListener('click', useProject);
+    useProject();
+  }
+  const appearance = document.getElementById('box-texture-dialog');
+  document.getElementById('box-appearance').addEventListener('click', () => appearance.showModal());
+
   const edgeRod = new THREE.CylinderGeometry(1, 1, 1, 4);
   const directionTip = new THREE.ConeGeometry(1.6, 3.8, 3);
   const directionInk = new THREE.MeshBasicMaterial({ color: 0x623899, depthTest: false });
@@ -314,7 +454,10 @@ function initialize() {
     root.traverse(object => {
       if (object.isInstancedMesh) object.dispose();
       if (object.geometry && !shared.has(object.geometry)) object.geometry.dispose();
-      if (object.material && !sharedMaterials.has(object.material)) object.material.dispose();
+      const materials = Array.isArray(object.material) ? object.material : [object.material];
+      for (const material of materials) {
+        if (material && !sharedMaterials.has(material)) material.dispose();
+      }
     });
   }
 
@@ -437,7 +580,7 @@ function initialize() {
     }
     body.castShadow = body.receiveShadow = true;
     load.add(group);
-    return { group, body, edge, sticker, directionArrow, type: box.type, kind: box.kind, key: '' };
+    return { group, body, edge, sticker, directionArrow, material, faceMaterials:null, type: box.type, kind: box.kind, key: '' };
   }
 
   function paintBox(visual, box, position = box.corner_pos, ghost = false) {
@@ -461,21 +604,44 @@ function initialize() {
     edge.instanceMatrix.needsUpdate = true;
     const selected = state.selection.includes(box.id);
     const occluded = state.xray && box.occluded;
-    const transparent = box.template_ghost || (state.xray && !box.overlap && !ghost && !occluded);
-    body.material.color.set(ghost || box.overlap ? 0xf97316
-      : occluded ? 0xef4444
-      : box.kind === 'spawner' ? 0xe0abcd
+    const transparent = box.template_ghost || heatActive || (state.xray && !box.overlap && !ghost && !occluded);
+    const special = ['spawner', 'overflow', 'substitute'].includes(box.kind);
+    const logoMap = special ? null : boxTextures.sides.current?.map;
+    const narrowMap = special ? null : boxTextures.edges.current?.map;
+    const labelNormal = faces[box.normal];
+    if (logoMap || narrowMap) {
+      visual.faceMaterials ??= [visual.material, visual.material.clone()];
+      body.material = visual.faceMaterials;
+      body.geometry = parcelGeometries[largestFaceAxis(box.dims, labelNormal)];
+    } else {
+      visual.faceMaterials?.[1].dispose();
+      visual.faceMaterials = null;
+      body.material = visual.material;
+      body.geometry = cube;
+    }
+    const warning = ghost || box.overlap ? 0xf97316 : occluded ? 0xef4444 : null;
+    const color = warning ?? (box.kind === 'spawner' ? 0xe0abcd
       : box.kind === 'overflow' ? 0xc6b5e3
       : box.kind === 'substitute' ? 0x88cbc0
       : parcelColor(box.type));
-    const opacity = box.template_ghost ? .17 : transparent ? .25 : ghost ? .65 : 1;
-    if (body.material.transparent !== (opacity < 1)) body.material.needsUpdate = true;
-    body.material.transparent = opacity < 1;
-    body.material.opacity = opacity;
-    body.material.depthWrite = opacity === 1;
+    const opacity = box.template_ghost ? .17 : heatActive ? .34 : transparent ? .25 : ghost ? .65 : 1;
+    const maps = [logoMap, narrowMap];
+    for (const [index, material] of (visual.faceMaterials ?? [visual.material]).entries()) {
+      const map = maps[index] ?? cardboard;
+      if (material.map !== map) {
+        material.map = map;
+        material.needsUpdate = true;
+      }
+      material.color.set(maps[index] ? (warning ?? 0xffffff) : color);
+      if (material.transparent !== (opacity < 1)) material.needsUpdate = true;
+      material.transparent = opacity < 1;
+      material.opacity = opacity;
+      material.depthWrite = opacity === 1;
+    }
     body.castShadow = opacity === 1;
     visual.baseOutline = ghost ? outlineGhost : selected ? outlineSelected : box.overlap ? outlineGhost
-      : occluded ? outlineOccluded : transparent ? paleRayOutline
+      : occluded ? outlineOccluded
+      : transparent ? paleRayOutline
       : box.kind === 'spawner' ? outlineSpawner
       : box.kind === 'overflow' ? outlineRemainder
       : box.type === 'CUSTOM' ? outlineCustom : outlineNormal;
@@ -502,7 +668,7 @@ function initialize() {
     sticker.position.copy(normal).multiplyScalar(dims.dot(absolute(normal)) * .5 + .055);
     sticker.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(right, up, normal));
     sticker.material.transparent = transparent;
-    sticker.material.opacity = transparent ? .34 : 1;
+    sticker.material.opacity = heatActive ? .22 : transparent ? .34 : 1;
     sticker.material.depthWrite = !transparent;
     sticker.material.needsUpdate = true;
   }
@@ -1055,6 +1221,14 @@ function initialize() {
     orbit.autoRotate = !scanOn && idle && idleAllowed && !dragging && !pointer && now - lastActivity >= 3000;
     orbit.autoRotateSpeed = .52;
     if (!dragging && pointer?.action !== 'select' && pointer?.action !== 'face') orbit.update(delta);
+    if (heatPeak.visible) {
+      const pulse = (Math.sin(now * .006) + 1) / 2;
+      marker.material.opacity = .58 + pulse * .42;
+      marker.scale.setScalar(1.05 + pulse * .56);
+      halo.material.opacity = .10 + pulse * .17;
+      halo.scale.setScalar(2.2 + pulse * 1.4);
+      dirty = true;
+    }
     if (dirty) {
       if (gizmo.visible) faceHandleVisibility();
       renderer.render(world, camera);
@@ -1113,7 +1287,7 @@ function initialize() {
   }
 
   return {
-    update, setScanFaces, clearScan, scanDone, scanHighlight, scanFollow,
+    update, setScanFaces, clearScan, scanDone, scanHighlight, scanFollow, setReconstructionHeat,
     cancelScanFollow() { scanTurn = null; },
     preview, previewFaces, fit, setProjection, axisProjection, releaseDownload, prepareGroupExport, cancelSelection,
     async chooseBatchFolder() {

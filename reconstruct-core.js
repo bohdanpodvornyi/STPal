@@ -9,10 +9,6 @@ export const BASE_DIMS = {
   A:[34,27,14], B:[44,31,14], C:[40,32,29], D:[64,40,14], E:[49,32,30], CUSTOM:[50,40,30],
 };
 
-// 'RAW' — чистий вихід моделі (оверлап дозволено, видно реальні X, Y, Z без зсувів)
-// 'GRAVITY_ONLY' — реальні X, Y моделі + тільки гравітаційне опускання вниз по Z
-export const RECONSTRUCT_MODE = 'RAW';
-
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 const scale = [NORM_X, NORM_Y, NORM_Z];
 const clampXY = (value, axis, dims) => clamp(value, 0, PALLET[axis] - dims[axis]);
@@ -72,6 +68,37 @@ const overlapsXY = (a, b) => intersectsOn(a, b, 0) && intersectsOn(a, b, 1);
 const overlaps = (a, b) => overlapsXY(a, b) && intersectsOn(a, b, 2);
 const byHeight = (a, b) => a.corner_pos[2] - b.corner_pos[2] || top(a) - top(b) || a.id - b.id;
 
+function snapLateral(boxes) {
+  const atWall = box => [0, 1].map(axis => {
+    const limit = PALLET[axis] - box.dims[axis];
+    const current = box.corner_pos[axis];
+    if (current <= 2 && current <= limit - current) return 0;
+    if (limit - current <= 2) return limit;
+    return current;
+  });
+  for (const box of boxes) box.corner_pos.splice(0, 2, ...atWall(box));
+  for (const box of boxes) {
+    for (const axis of [0, 1]) {
+      const current = box.corner_pos[axis];
+      const limit = PALLET[axis] - box.dims[axis];
+      if (current === 0 || current === limit) continue;
+      const candidates = new Set();
+      for (const other of boxes) {
+        if (other === box || !intersectsOn(box, other, 2) || !intersectsOn(box, other, 1 - axis)) continue;
+        candidates.add(other.corner_pos[axis] + other.dims[axis]);
+        candidates.add(other.corner_pos[axis] - box.dims[axis]);
+      }
+      const offsets = [...candidates].filter(value => value >= 0 && value <= limit && value !== current
+        && Math.abs(value - current) <= 2).sort((a, b) => Math.abs(a - current) - Math.abs(b - current) || a - b);
+      for (const value of offsets) {
+        box.corner_pos[axis] = value;
+        if (!boxes.some(other => other !== box && overlaps(box, other))) break;
+        box.corner_pos[axis] = current;
+      }
+    }
+  }
+}
+
 function settle(ordered) {
   const placed = [];
   for (const box of ordered) {
@@ -88,7 +115,34 @@ export function countCollisions(boxes) {
 }
 
 export function cleanOverlaps(boxes) {
-  settle([...boxes].sort(byHeight));
+  if (!countCollisions(boxes)) return;
+  const ordered = [...boxes].sort(byHeight);
+  const placed = [];
+  for (const box of ordered) {
+    if (placed.some(other => overlaps(box, other))) {
+      const [x, y, z] = box.corner_pos;
+      let moved = false;
+      search: for (let radius = 1; radius <= 4; radius++) {
+        for (let dx = -radius; dx <= radius; dx++) {
+          const dy = radius - Math.abs(dx);
+          for (const deltaY of dy ? [dy, -dy] : [0]) {
+            if (clampXY(x + dx, 0, box.dims) !== x + dx || clampXY(y + deltaY, 1, box.dims) !== y + deltaY) continue;
+            box.corner_pos = [x + dx, y + deltaY, z];
+            if (!placed.some(other => overlaps(box, other))) {
+              moved = true;
+              break search;
+            }
+          }
+        }
+      }
+      if (!moved) {
+        box.corner_pos = [x, y, z];
+        box.corner_pos[2] = placed.reduce((height, other) => overlapsXY(box, other) ? Math.max(height, top(other)) : height, z);
+      }
+    }
+    placed.push(box);
+  }
+  settle(ordered);
 }
 
 function nearestSide(box) {
@@ -97,29 +151,85 @@ function nearestSide(box) {
   return distances.reduce((best, side) => side[0] < best[0] ? side : best)[1];
 }
 
-export function decodePrediction(tensor, types) {
+export const HEAD_COUNT = 8;
+
+function tensorData(tensor, shape, name) {
   const {data, dims, type} = tensor ?? {};
-  if (type !== 'float32' || !(data instanceof Float32Array) || data.length !== MAX_LEN * 6
-      || dims?.length !== 3 || dims[0] !== 1 || dims[1] !== MAX_LEN || dims[2] !== 6) {
-    throw new Error('Expected boxes_pred as a float32 tensor with shape [1, 200, 6].');
+  if (type !== 'float32' || !(data instanceof Float32Array)
+      || data.length !== shape.reduce((a, b) => a * b, 1)
+      || dims?.length !== shape.length || shape.some((dim, i) => dims[i] !== dim)) {
+    throw new Error('Expected ' + name + ' as float32 [' + shape.join(', ') + '].');
   }
-  const boxes = types.map((type, i) => {
-    const values = data.subarray(i * 6, i * 6 + 6);
-    if (!values.every(Number.isFinite)) throw new Error('The model returned a nonfinite prediction for box #' + (i + 1) + '.');
+  return data;
+}
+
+function decodeBoxes(types, readValues) {
+  return types.map((type, i) => {
+    const values = readValues(i);
+    if (!values.every(Number.isFinite)) {
+      throw new Error('The model returned a nonfinite prediction for box #' + (i + 1) + '.');
+    }
     const raw = Array.from(values, (value, axis) => clamp(value, 0, 1) * scale[axis % 3]);
     const dims = snapOrientation(type, raw.slice(3));
-    const corner_pos = [
-      clampXY(Math.round(raw[0]), 0, dims),
-      clampXY(Math.round(raw[1]), 1, dims),
-      Math.max(0, Math.round(raw[2])),
-    ];
-    return {id:i + 1, type, dims, corner_pos};
+    const corner_pos = [clampXY(Math.round(raw[0]), 0, dims), clampXY(Math.round(raw[1]), 1, dims),
+      Math.max(0, Math.round(raw[2]))];
+    const box = {id:i + 1, type, dims, corner_pos};
+    return {...box, normal:nearestSide(box)};
   });
+}
 
-  if (RECONSTRUCT_MODE === 'GRAVITY_ONLY') {
-    settle([...boxes].sort(byHeight));
-  }
-
+export function settlePrediction(rawBoxes) {
+  const boxes = rawBoxes.map(box => ({...box, corner_pos:[...box.corner_pos]}));
+  snapLateral(boxes);
+  settle([...boxes].sort(byHeight));
+  cleanOverlaps(boxes);
   for (const box of boxes) box.normal = nearestSide(box);
-  return {pallet_dims:[...PALLET], boxes};
+  return boxes;
+}
+
+export function decodePrediction(tensor, types) {
+  const data = tensorData(tensor, [1, MAX_LEN, 6], 'boxes_pred');
+  return {pallet_dims:[...PALLET], boxes:settlePrediction(decodeBoxes(types, i => data.subarray(i * 6, i * 6 + 6)))};
+}
+
+function softmax(logits, name) {
+  if (!logits.length) return [];
+  if (!logits.every(Number.isFinite)) throw new Error('The model returned nonfinite ' + name + '.');
+  const peak = Math.max(...logits);
+  const weights = Array.from(logits, value => Math.exp(value - peak));
+  const sum = weights.reduce((total, value) => total + value, 0);
+  return weights.map(value => value / sum);
+}
+
+export function decodeHypotheses(outputs, types, contract) {
+  if (contract === 'legacy') {
+    const data = tensorData(outputs.boxes_pred, [1, MAX_LEN, 6], 'boxes_pred');
+    return [{headIndex:0, confidence:1, missingCandidates:[],
+      boxes:decodeBoxes(types, i => data.subarray(i * 6, i * 6 + 6))}];
+  }
+  const ranked = contract === 'rank';
+  const heads = ranked ? HEAD_COUNT : outputs.preds?.dims?.[2];
+  if (!Number.isInteger(heads) || heads < 1 || heads > HEAD_COUNT) throw new Error('Invalid hypothesis count.');
+  const preds = tensorData(outputs.preds, [1, MAX_LEN, heads, 6], 'preds');
+  const confidences = softmax(tensorData(outputs.conf_logits, [1, heads], 'conf_logits'), 'confidence logits');
+  const logits = ranked ? tensorData(outputs.miss_logits, [1, MAX_LEN, heads], 'miss_logits') : null;
+  const centers = ranked ? tensorData(outputs.miss_centers, [1, MAX_LEN, heads, 3], 'miss_centers') : null;
+  return confidences.map((confidence, headIndex) => {
+    const boxes = decodeBoxes(types, i => {
+      const offset = (i * heads + headIndex) * 6;
+      return preds.subarray(offset, offset + 6);
+    });
+    let missingCandidates = [];
+    if (ranked) {
+      // Ignore the last scan and all padded slots, even if a model returns non-masked logits there.
+      const gaps = Array.from({length:Math.max(0, types.length - 1)}, (_, i) => logits[i * heads + headIndex]);
+      missingCandidates = softmax(gaps, 'missing parcel logits').map((probability, afterScan) => {
+        const offset = (afterScan * heads + headIndex) * 3;
+        const values = centers.subarray(offset, offset + 3);
+        if (!values.every(Number.isFinite)) throw new Error('The model returned a nonfinite missing parcel center.');
+        return {afterScan, probability, center:Array.from(values, (value, axis) => value * scale[axis])};
+      }).sort((a, b) => b.probability - a.probability || a.afterScan - b.afterScan);
+    }
+    return {headIndex, confidence, boxes, missingCandidates};
+  }).sort((a, b) => b.confidence - a.confidence || a.headIndex - b.headIndex);
 }

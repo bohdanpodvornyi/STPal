@@ -1,6 +1,7 @@
 """Browser-side application state, UI bindings and Three.js bridge."""
 import asyncio
 from collections import Counter
+from hashlib import sha256
 from html import escape
 import json
 from math import floor, hypot, prod
@@ -30,6 +31,7 @@ except Exception as error:
 
 
 GROUP_KEY = "3d-pallet-studio.groups.v1"
+PROJECT_GROUPS_HIDDEN_KEY = "3d-pallet-studio.project-groups.hidden.v1"
 STOCK_KEY = "3d-pallet-studio.spawner-counts.v1"
 LOAD_HEIGHT_KEY = "stpal.load-height.v1"
 DEFAULT_LOAD_HEIGHT = 200
@@ -255,7 +257,7 @@ def demo(spec):
 
 
 class Studio:
-    def __init__(self, spec, scene):
+    def __init__(self, spec, scene, project_library=None):
         self.spec = spec
         self.scene = scene
         self.pallet = spec["pallet_dims"]
@@ -281,6 +283,18 @@ class Studio:
         self.snap = {option: True for option in SNAP_OPTIONS}
         self.metrics_cache = None
         self.groups, self.group_warning = self.load_groups()
+        self.project_group_keys = {}
+        self.hidden_project_groups = set()
+        if project_library is not None:
+            try:
+                project_groups = self.validate_groups(project_library)
+                self.project_group_keys = {self.group_key(group): group for group in project_groups}
+                hidden = window.localStorage.getItem(PROJECT_GROUPS_HIDDEN_KEY)
+                self.hidden_project_groups = set(json.loads(str(hidden))) if hidden else set()
+            except Exception:
+                self.group_warning = "The project group library could not be fully loaded."
+            excluded = {self.group_key(group) for group in self.groups} | self.hidden_project_groups
+            self.groups.extend(group for key, group in self.project_group_keys.items() if key not in excluded)
         self.active_groups = set(range(len(self.groups)))
         self.scan_state = ""
         self.dialog_kind = None
@@ -562,7 +576,7 @@ class Studio:
             self.finish_face(False)
             self.pending = None
             self.commit(boxes, pallet=parsed["pallet_dims"], name=f"Reconstructed · {detail.name}",
-                        selected=boxes[0]["id"] if boxes else None, fit=True)
+                        selected=boxes[0]["id"] if boxes else None, fit=bool(getattr(detail, "fit", True)))
             detail.count = len(boxes)
             detail.height = max((upper(box)[2] for box in boxes), default=0)
             detail.collisions = len(overlapping_ids(boxes))
@@ -1759,13 +1773,22 @@ class Studio:
             )["boxes"]} for group in (self.groups if groups is None else groups)
         ]}
 
+    @staticmethod
+    def group_key(group):
+        data = json.dumps(group, sort_keys=True, separators=(",", ":"))
+        return sha256(data.encode("utf-8")).hexdigest()
+
     def persist_groups(self, groups):
         self.groups = groups
         try:
-            if groups:
-                window.localStorage.setItem(GROUP_KEY, json.dumps(self.group_data(), separators=(",", ":")))
+            project_ids = {id(group) for group in self.project_group_keys.values()}
+            local_groups = [group for group in groups if id(group) not in project_ids]
+            if local_groups:
+                window.localStorage.setItem(GROUP_KEY, json.dumps(self.group_data(local_groups), separators=(",", ":")))
             else:
                 window.localStorage.removeItem(GROUP_KEY)
+            if self.hidden_project_groups:
+                window.localStorage.setItem(PROJECT_GROUPS_HIDDEN_KEY, json.dumps(sorted(self.hidden_project_groups)))
             self.group_warning = ""
         except Exception:
             self.group_warning = "Browser storage is unavailable or full. Export the groups to keep them."
@@ -1789,6 +1812,9 @@ class Studio:
         self.notice(self.group_warning or f"Saved group “{name}”.", bool(self.group_warning))
 
     def remove_group(self, index):
+        key = self.group_key(self.groups[index])
+        if key in self.project_group_keys:
+            self.hidden_project_groups.add(key)
         self.active_groups = {i - (i > index) for i in self.active_groups if i != index}
         self.persist_groups([group for i, group in enumerate(self.groups) if i != index])
         self.notice(self.group_warning or "Group deleted.", bool(self.group_warning))
@@ -2130,7 +2156,7 @@ async def fetch_spec(url):
 
 
 async def startup_spec():
-    url = str(window.URL.new("./boxes_spec.json?v=19", document.baseURI).href)
+    url = str(window.URL.new("./boxes_spec.json?v=23", document.baseURI).href)
     try:
         spec = await asyncio.wait_for(fetch_spec(url), timeout=8)
     except Exception as error:
@@ -2138,6 +2164,22 @@ async def startup_spec():
         window.console.warn(f"Using built-in box specification. {url}: {reason}")
         return read_spec(DEFAULT_SPEC), f"Using default box types. boxes_spec.json could not be loaded. {reason}"
     return spec, None
+
+
+async def startup_group_library():
+    for name in ("groups.json", "pallet-groups.json"):
+        url = str(window.URL.new(f"./{name}", document.baseURI).href)
+        try:
+            response = await asyncio.wait_for(pyfetch(url, cache="no-store"), timeout=5)
+            if response.status == 404:
+                continue
+            if not response.ok:
+                raise ValueError(f"HTTP {response.status}")
+            return json.loads(await response.bytes()), None
+        except Exception as error:
+            window.console.warn(f"Could not load {url}: {error}")
+            return None, f"The project group library {name} could not be loaded."
+    return None, None
 
 
 async def boot():
@@ -2149,11 +2191,11 @@ async def boot():
             if getattr(window, "palletSceneError", False):
                 return
             await asyncio.sleep(.04)
-        spec, warning = await startup_spec()
+        (spec, warning), (project_library, library_warning) = await asyncio.gather(startup_spec(), startup_group_library())
         global studio
-        studio = Studio(spec, window.palletScene)
-        if warning:
-            studio.notice(warning, True)
+        studio = Studio(spec, window.palletScene, project_library)
+        if warning or library_warning:
+            studio.notice(" ".join(filter(None, (warning, library_warning))), True)
     except Exception as error:
         el("boot").classList.add("failed")
         text("boot-message", f"Workspace initialization failed. {error}")
