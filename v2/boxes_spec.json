@@ -1,0 +1,10 @@
+{
+  "pallet_dims": [80, 120, 14],
+  "boxes": {
+    "A": {"code": "X041", "dims": [34, 27, 14], "default_normal": "FRONT", "default_zone": "front_left"},
+    "B": {"code": "X041", "dims": [44, 31, 14], "default_normal": "RIGHT", "default_zone": "front_right"},
+    "C": {"code": "X051", "dims": [40, 32, 29], "default_normal": "OUTER_X", "default_zone": "back"},
+    "D": {"code": "X011", "dims": [64, 40, 14], "default_normal": "BACK", "default_zone": "back"},
+    "E": {"code": "X051", "dims": [49, 32, 30], "default_normal": "BACK", "default_zone": "back"}
+  }
+}
